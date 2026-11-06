@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 — 2026-11-06
+
+- Restored the exact v0.2.1 implementation verified locally in Foundry 13 and 14; the prior GitHub release inadvertently contained an alternate build.
+- Retained the pause slot alignment fix and support for v14 effects with expiration events.
+- No changes to the tested pause/resume behavior.
+
 ## 0.2.1 — 2026-11-06
 
 - Fixed missing pause/play controls for Foundry 14 timed effects with an expiration event (`duration.expiry`).

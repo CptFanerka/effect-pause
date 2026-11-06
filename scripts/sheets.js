@@ -1,168 +1,205 @@
-/** Display integration for D&D5e native and Tidy 5e actor sheets. */
 import {
-  getEffectState, pauseEffect, resumeEffect, formatRemaining
+  canManageEffect,
+  getRemainingSeconds,
+  isPaused,
+  toggleEffectPause
 } from "./pause.js";
 
-const PART = '[data-tidy-sheet-part="effect-table-row"]';
-const ROW_SELECTOR = [
-  PART,
-  'li.effect[data-effect-id]',
-  'li.effect[data-id]',
-  '.effect-row[data-effect-id]',
-  '.effect-row[data-id]',
-  '.effects-list [data-effect-id]',
-  '.effects-list [data-id]',
-  '[data-effect-id].item',
-  '[data-effect-id].effect'
-].join(", ");
+const BUTTON_CLASS = "effect-pause-control";
+const SLOT_CLASS = "effect-pause-slot";
 
-const CONTROL_SELECTOR = [
-  '.effect-controls',
-  '.item-controls',
-  '.effect-actions',
-  '.row-actions',
-  '.table-row-actions',
-  '[data-tidy-sheet-part="effect-row-actions"]',
-  '.controls'
-].join(", ");
-
-const observers = new WeakMap();
-
-function effectIdFromRow(row, actor) {
-  const ids = [
-    row.dataset.effectId, row.dataset.id, row.dataset.documentId,
-    row.querySelector('[data-effect-id]')?.dataset.effectId,
-    row.querySelector('[data-id]')?.dataset.id
-  ];
-  return ids.find(id => id && actor.effects.get(id)) ?? null;
+function localize(key, fallback) {
+  const value = game.i18n.localize(key);
+  return value === key ? fallback : value;
 }
 
-function findRowControls(row) {
-  const known = row.querySelector(CONTROL_SELECTOR);
-  if (known) return known;
-
-  // Fallback for Tidy Svelte layouts where the action-bar class differs.
-  const actions = [...row.querySelectorAll(
-    'a[data-action], button[data-action], a[title], button[title], a[data-tooltip], button[data-tooltip], a[aria-label], button[aria-label]'
-  )].filter(el => !el.closest('.effect-pause-slot'));
-  for (let i = actions.length - 1; i >= 0; i--) {
-    const parent = actions[i].parentElement;
-    if (parent && parent !== row && parent.querySelectorAll('button, a').length >= 2) {
-      return parent;
-    }
-  }
+function normalizeRoot(element) {
+  if (!element) return null;
+  if (element instanceof HTMLElement) return element;
+  if (element?.[0] instanceof HTMLElement) return element[0];
   return null;
 }
 
-function label(key, fallback) {
-  const full = `EFFECT_PAUSE.${key}`;
-  const text = game.i18n.localize(full);
-  if (text !== full) return text;
-  const isRu = game.i18n.lang?.toLowerCase().startsWith('ru');
-  return ({Pause: isRu ? 'Пауза' : 'Pause',
-           Resume: isRu ? 'Продолжить' : 'Resume',
-           Error: isRu ? 'Не удалось изменить эффект' : 'Could not update effect'})[key] ?? fallback;
+function resolveActor(app) {
+  return app?.actor ?? app?.document ?? app?.object ?? null;
 }
 
-function createSlot(effect) {
-  const slot = document.createElement('span');
-  slot.className = 'effect-pause-slot';
-  slot.dataset.effectPauseId = effect.id;
-  slot.setAttribute('data-effect-pause', 'slot');
-  return slot;
+function resolveEffect(actor, row) {
+  if (!actor || !row) return null;
+
+  const effectId = row.dataset.effectId
+    ?? row.querySelector?.("[data-effect-id]")?.dataset?.effectId;
+
+  if (!effectId) return null;
+
+  // v0.1.0 intentionally acts only on effects embedded directly on the Actor.
+  // Default D&D5e can also render transferred/item effects; those are skipped.
+  return actor.effects?.get(effectId) ?? null;
 }
 
-function refreshSlot(slot, effect, app) {
-  const state = getEffectState(effect);
-  slot.replaceChildren();
-  slot.classList.toggle('effect-pause-is-paused', state.paused);
+function findEffectRows(root) {
+  const rows = new Set();
 
-  // Reserve the same footprint for every row, including timeless effects.
-  if (!state.eligible || (!effect.parent?.isOwner && !game.user.isGM)) {
-    const blank = document.createElement('span');
-    blank.className = 'effect-pause-placeholder';
-    blank.setAttribute('aria-hidden', 'true');
-    slot.append(blank);
-    return;
+  // Default D&D5e 5.2/5.3 actor sheet.
+  root.querySelectorAll(".effects-list [data-effect-id]").forEach(el => {
+    const row = el.closest("li[data-effect-id]") ?? el;
+    rows.add(row);
+  });
+
+  // Tidy 5e modern/classic sheets expose a stable sheet-part identifier.
+  root.querySelectorAll('[data-tidy-sheet-part="effect-table-row"]').forEach(row => rows.add(row));
+
+  // Fallback for Tidy builds where the part marker is on a child or wrapper.
+  root.querySelectorAll("[data-effect-id]").forEach(el => {
+    const tidyRow = el.closest('[data-tidy-sheet-part="effect-table-row"]');
+    if (tidyRow) rows.add(tidyRow);
+  });
+
+  return [...rows];
+}
+
+function findControls(row) {
+  return row.querySelector(
+    ".effect-controls, .item-controls, .row-actions, .item-row-actions, " +
+    '[data-tidy-sheet-part="row-actions"], [data-tidy-sheet-part="item-table-row-actions"]'
+  );
+}
+
+function makeButton(effect, { nativeDnd5e = false } = {}) {
+  const paused = isPaused(effect);
+  const remaining = getRemainingSeconds(effect);
+
+  const button = document.createElement(nativeDnd5e ? "a" : "button");
+
+  if (nativeDnd5e) {
+    button.href = "#";
+    button.classList.add("effect-control", "item-control", "always-interactive");
+  } else {
+    button.type = "button";
   }
 
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'effect-pause-button';
-  const verb = state.paused ? label('Resume', 'Продолжить') : label('Pause', 'Пауза');
-  const remain = formatRemaining(state.remaining);
-  button.title = `${verb}: ${effect.name} (${remain})`;
-  button.setAttribute('aria-label', button.title);
-  button.innerHTML = state.paused
-    ? '<i class="fas fa-play" aria-hidden="true"></i>'
-    : '<i class="fas fa-pause" aria-hidden="true"></i>';
+  button.classList.add(BUTTON_CLASS, SLOT_CLASS, "effect-pause-icon-button");
+  button.dataset.effectPauseId = effect.id;
+  button.dataset.tidyRenderScheme = "handlebars";
 
-  button.addEventListener('click', async event => {
+  if (paused) button.classList.add("is-paused");
+
+  const title = paused
+    ? localize("EFFECTPAUSE.Resume", "Resume effect")
+    : effect.disabled
+      ? localize("EFFECTPAUSE.FreezeDisabled", "Freeze remaining duration")
+      : localize("EFFECTPAUSE.Pause", "Pause effect");
+
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.innerHTML = paused
+    ? '<i class="fa-solid fa-play" aria-hidden="true"></i>'
+    : '<i class="fa-solid fa-pause" aria-hidden="true"></i>';
+
+  if (remaining != null) {
+    button.dataset.remaining = String(remaining);
+  }
+
+  return button;
+}
+
+function makePlaceholder() {
+  // A non-interactive slot prevents the toggle/menu actions from shifting
+  // when a neighboring effect has no supported time-based duration.
+  const placeholder = document.createElement("span");
+  placeholder.classList.add(SLOT_CLASS, "effect-pause-placeholder");
+  placeholder.setAttribute("aria-hidden", "true");
+  return placeholder;
+}
+
+function attachControl(app, actor, row, effect) {
+  const controls = findControls(row);
+  const isTidy = Boolean(
+    row.closest('[data-tidy-sheet-part], .tidy5e-sheet, .tidy5e, [data-tidy-render-scheme]')
+  );
+
+  const nativeDnd5e = Boolean(
+    controls?.classList.contains("effect-controls")
+    && row.closest(".dnd5e2")
+    && !isTidy
+  );
+
+  const isEligible = canManageEffect(effect, actor);
+  const oldSlot = row.querySelector(`.${SLOT_CLASS}`);
+  const slot = isEligible
+    ? makeButton(effect, { nativeDnd5e })
+    : makePlaceholder();
+
+  // Replacing the slot refreshes pause/play state after both document updates
+  // and partial renders; unlike v0.2.0 it does not leave a stale icon behind.
+  if (oldSlot) {
+    oldSlot.replaceWith(slot);
+  } else if (controls) {
+    controls.prepend(slot);
+  } else {
+    // Tidy builds with no known actions wrapper: occupy the same dedicated
+    // last-row slot for EVERY effect, including permanent effects.
+    row.append(slot);
+    row.classList.add("effect-pause-row-fallback");
+  }
+
+  if (!isEligible) return;
+
+  slot.addEventListener("click", async event => {
     event.preventDefault();
     event.stopPropagation();
-    event.stopImmediatePropagation();
-    button.disabled = true;
+
+    if (slot.dataset.effectPauseBusy === "true") return;
+    slot.dataset.effectPauseBusy = "true";
+    slot.classList.add("is-busy");
+    slot.setAttribute("aria-disabled", "true");
+
     try {
-      if (state.paused) await resumeEffect(effect);
-      else await pauseEffect(effect);
-      if (effect.parent?.effects?.get(effect.id)) refreshSlot(slot, effect, app);
-      // The normal Actor update re-renders the sheet and moves the effect row
-      // between active/inactive sections as needed.
-    } catch (err) {
-      console.error('Effect Pause | Failed to toggle effect:', effect, err);
-      ui.notifications.error(`${label('Error', 'Ошибка изменения эффекта')}: ${err.message}`);
-      button.disabled = false;
+      const wasPaused = isPaused(effect);
+      await toggleEffectPause(effect);
+
+      const message = wasPaused
+        ? localize("EFFECTPAUSE.ResumedNotice", "Effect resumed")
+        : localize("EFFECTPAUSE.PausedNotice", "Effect paused");
+      ui.notifications.info(`${message}: ${effect.name}`);
+
+      setTimeout(() => {
+        const currentRoot = normalizeRoot(app?.element) ?? row.closest(".window-content") ?? row.parentElement;
+        if (currentRoot) decorateActorSheet(app, currentRoot);
+      }, 50);
+    } catch (error) {
+      console.error("Effect Pause | Failed to toggle effect", effect, error);
+      ui.notifications.error(
+        `${localize("EFFECTPAUSE.Error", "Could not change effect")}: ${effect.name}`
+      );
+      delete slot.dataset.effectPauseBusy;
+      slot.classList.remove("is-busy");
+      slot.removeAttribute("aria-disabled");
     }
   });
-  slot.append(button);
 }
 
-function injectRows(app, root, actor) {
-  const processed = new Set();
-  for (const candidate of root.querySelectorAll(ROW_SELECTOR)) {
-    const row = candidate.closest(PART) ?? candidate.closest('li.effect, .effect-row') ?? candidate;
-    if (processed.has(row)) continue;
-    processed.add(row);
-    const id = effectIdFromRow(row, actor);
-    if (!id) continue;
-    const effect = actor.effects.get(id);
-    const controls = findRowControls(row);
-    if (!controls) continue; // never risk changing a sheet's column layout
-    row.classList.add('effect-pause-row');
-    controls.classList.add('effect-pause-controls');
+export function decorateActorSheet(app, element) {
+  const root = normalizeRoot(element);
+  const actor = resolveActor(app);
 
-    let slot = [...controls.children].find(el => el.classList?.contains('effect-pause-slot'));
-    if (!slot) {
-      slot = createSlot(effect);
-      controls.insertBefore(slot, controls.firstElementChild);
-    }
-    // Recompute when the original sheet re-renders, including timed events.
-    if (slot.dataset.effectPauseSignature !== `${effect.id}|${getEffectState(effect).paused}|${getEffectState(effect).eligible}`) {
-      refreshSlot(slot, effect, app);
-      const st = getEffectState(effect);
-      slot.dataset.effectPauseSignature = `${effect.id}|${st.paused}|${st.eligible}`;
-    }
+  if (!root || !actor || actor.documentName !== "Actor") return;
+
+  for (const row of findEffectRows(root)) {
+    // Unsupported/permanent effects still receive an invisible fixed-width
+    // slot so all native actions align across the list.
+    const effect = resolveEffect(actor, row);
+    attachControl(app, actor, row, effect);
   }
 }
 
-export function injectEffectButtons(app, element, actor) {
-  const root = element?.jquery ? element[0] : (element?.[0] ?? element);
-  if (!root?.querySelectorAll || !actor?.effects) return;
-  injectRows(app, root, actor);
+export function registerSheetHooks() {
+  // D&D5e 5.2/5.3 modern actor sheets, and Tidy modern sheets.
+  Hooks.on("renderActorSheetV2", (app, element) => decorateActorSheet(app, element));
 
-  // Tidy replaces portions of Svelte DOM without always emitting the same
-  // Foundry sheet hook. Reinsert the buttons after these partial updates.
-  if (typeof MutationObserver !== 'undefined' && !observers.has(root)) {
-    let scheduled = false;
-    const observer = new MutationObserver(() => {
-      if (scheduled || !root.isConnected) return;
-      scheduled = true;
-      queueMicrotask(() => {
-        scheduled = false;
-        if (root.isConnected) injectRows(app, root, actor);
-      });
-    });
-    observer.observe(root, { childList: true, subtree: true });
-    observers.set(root, observer);
-  }
+  // Legacy/default compatibility where a v1 ActorSheet render hook is still emitted.
+  Hooks.on("renderActorSheet", (app, html) => decorateActorSheet(app, html));
+
+  // Tidy 5e Classic sheets. Tidy documents this hook for every full/partial render.
+  Hooks.on("tidy5e-sheet.renderActorSheet", (app, element) => decorateActorSheet(app, element));
 }
