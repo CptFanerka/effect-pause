@@ -32,7 +32,14 @@ function makeStartV14(effect) {
   // Capture the current combat context as well as world time. In v14,
   // expiry events such as turnStart may use the combatant/start information.
   const generated = effect?.constructor?.getEffectStart?.();
-  if (generated) return generated;
+  if (generated) {
+    // Store plain ids: the result may be merged into an update in progress.
+    return {
+      ...generated,
+      combat: generated.combat?.id ?? generated.combat ?? null,
+      combatant: generated.combatant?.id ?? generated.combatant ?? null
+    };
+  }
 
   return {
     combat: null,
@@ -115,6 +122,35 @@ export function canManageEffect(effect, actor) {
   return getRemainingSeconds(effect) != null;
 }
 
+/** Build the update that freezes an effect at the given remaining time. */
+function makePauseChanges(effect, remaining) {
+  const generation = getCoreGeneration();
+  const pauseData = {
+    remaining,
+    pausedAt: game.time.worldTime,
+    wasDisabled: effect.disabled,
+    generation,
+    version: 3
+  };
+
+  if (generation >= 14) {
+    // Do not lose the original expiry event (e.g. turnStart) when we make
+    // the paused effect indefinite. Prefer persisted source over derived data.
+    pauseData.expiry = effect.toObject().duration?.expiry ?? effect.duration?.expiry ?? null;
+  }
+
+  return {
+    disabled: true,
+    // v14 no longer stores startTime inside duration, so the paused effect is
+    // made indefinite and its remaining seconds live only in our flag.
+    // v13 can freeze a timer by keeping the duration and clearing startTime.
+    duration: generation >= 14
+      ? makePausedDurationV14()
+      : makeDurationV13(remaining, null),
+    flags: { [MODULE_ID]: { [FLAG_KEY]: pauseData } }
+  };
+}
+
 export async function pauseEffect(effect) {
   if (!effect) throw new Error("No ActiveEffect supplied.");
 
@@ -125,42 +161,41 @@ export async function pauseEffect(effect) {
     throw new Error("Effect has no supported remaining world-time duration.");
   }
 
-  const generation = getCoreGeneration();
-  const pauseData = {
-    remaining,
-    pausedAt: game.time.worldTime,
-    generation,
-    version: 2
-  };
-
-  if (generation >= 14) {
-    // Do not lose the original expiry event (e.g. turnStart) when we make
-    // the paused effect indefinite. Prefer persisted source over derived data.
-    pauseData.expiry = effect.toObject().duration?.expiry ?? effect.duration?.expiry ?? null;
-  }
-
-  if (generation >= 14) {
-    // Foundry v14 no longer stores startTime inside duration. Instead it uses
-    // duration.value/units plus a separate start object. While paused we make
-    // the disabled effect indefinite, so advancing world time cannot expire it.
-    // The exact remaining seconds live only in this module's flag until resume.
-    await effect.update({
-      disabled: true,
-      duration: makePausedDurationV14(),
-      [`flags.${MODULE_ID}.${FLAG_KEY}`]: pauseData
-    });
-  } else {
-    // Foundry v13 can freeze a timed effect by keeping the remaining duration
-    // while clearing its startTime.
-    await effect.update({
-      disabled: true,
-      duration: makeDurationV13(remaining, null),
-      [`flags.${MODULE_ID}.${FLAG_KEY}`]: pauseData
-    });
-  }
+  await effect.update(makePauseChanges(effect, remaining));
 
   effect.updateDuration();
-  return pauseData;
+  return getPauseData(effect);
+}
+
+/**
+ * Build the timer part of a resume update: restore the saved duration, start
+ * it from now, and clear the pause flag. The flag is set to null instead of
+ * being deleted because deletion syntax differs between v13 and v14.
+ */
+function makeResumeChanges(effect, pauseData) {
+  const remaining = Number(pauseData.remaining);
+  const flags = { [MODULE_ID]: { [FLAG_KEY]: null } };
+
+  if (getCoreGeneration() >= 14) {
+    return {
+      duration: {
+        ...makeRunningDurationV14(remaining),
+        expiry: pauseData.expiry ?? null
+      },
+      start: makeStartV14(effect),
+      flags
+    };
+  }
+
+  return {
+    duration: makeDurationV13(remaining, game.time.worldTime),
+    flags
+  };
+}
+
+/** Effects paused before v0.2.3 have no wasDisabled and resume as enabled. */
+function getDisabledAfterResume(pauseData) {
+  return pauseData.wasDisabled ?? false;
 }
 
 export async function resumeEffect(effect) {
@@ -173,31 +208,73 @@ export async function resumeEffect(effect) {
     throw new Error("Effect has no saved paused duration.");
   }
 
-  const generation = getCoreGeneration();
-
-  if (generation >= 14) {
-    await effect.update({
-      disabled: false,
-      duration: {
-        ...makeRunningDurationV14(remaining),
-        expiry: pauseData.expiry ?? null
-      },
-      start: makeStartV14(effect)
-    });
-  } else {
-    await effect.update({
-      disabled: false,
-      duration: makeDurationV13(remaining, game.time.worldTime)
-    });
-  }
-
-  // Remove pause state only after a successful document update.
-  await effect.unsetFlag(MODULE_ID, FLAG_KEY);
+  // One update, so the timer and the pause flag can never get out of sync.
+  await effect.update({
+    disabled: getDisabledAfterResume(pauseData),
+    ...makeResumeChanges(effect, pauseData)
+  });
 
   effect.updateDuration();
   return remaining;
 }
 
+/**
+ * preUpdateActiveEffect handler. When a paused effect is enabled by anything
+ * other than this module (native toggle, another module, a macro), resume its
+ * timer within the same update. Runs only for the user making the update.
+ */
+export function resumeOnExternalEnable(effect, changes) {
+  if (changes.disabled !== false || !isPaused(effect)) return;
+
+  // Our own resume already carries the cleared flag.
+  if (foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.${FLAG_KEY}`)) return;
+
+  const resumeChanges = makeResumeChanges(effect, getPauseData(effect));
+
+  // Values already in the update win, e.g. a new duration entered by the user.
+  foundry.utils.mergeObject(changes, resumeChanges, { overwrite: false });
+}
+
 export async function toggleEffectPause(effect) {
   return isPaused(effect) ? resumeEffect(effect) : pauseEffect(effect);
+}
+
+/** Enabled effects on the actor whose timer can be paused right now. */
+export function getPausableEffects(actor) {
+  return actor.effects.filter(effect =>
+    !effect.disabled && !isPaused(effect) && canManageEffect(effect, actor)
+  );
+}
+
+/** Effects on the actor that are paused and can be resumed. */
+export function getPausedEffects(actor) {
+  return actor.effects.filter(effect =>
+    isPaused(effect) && canManageEffect(effect, actor)
+  );
+}
+
+/** Pause every running timed effect in one request. Returns their number. */
+export async function pauseAllEffects(actor) {
+  const updates = getPausableEffects(actor).map(effect => ({
+    _id: effect.id,
+    ...makePauseChanges(effect, getRemainingSeconds(effect))
+  }));
+
+  if (updates.length) await actor.updateEmbeddedDocuments("ActiveEffect", updates);
+  return updates.length;
+}
+
+/** Resume every paused effect in one request. Returns their number. */
+export async function resumeAllEffects(actor) {
+  const updates = getPausedEffects(actor).map(effect => {
+    const pauseData = getPauseData(effect);
+    return {
+      _id: effect.id,
+      disabled: getDisabledAfterResume(pauseData),
+      ...makeResumeChanges(effect, pauseData)
+    };
+  });
+
+  if (updates.length) await actor.updateEmbeddedDocuments("ActiveEffect", updates);
+  return updates.length;
 }

@@ -1,17 +1,64 @@
 import {
   canManageEffect,
-  getRemainingSeconds,
+  getPausableEffects,
+  getPauseData,
+  getPausedEffects,
   isPaused,
+  pauseAllEffects,
+  resumeAllEffects,
   toggleEffectPause
 } from "./pause.js";
 
-const BUTTON_CLASS = "effect-pause-control";
 const SLOT_CLASS = "effect-pause-slot";
+const BUTTON_CLASS = "effect-pause-button";
+const REMAINING_CLASS = "effect-pause-remaining";
 
-function localize(key, fallback) {
-  const value = game.i18n.localize(key);
-  return value === key ? fallback : value;
-}
+/**
+ * Where each supported sheet keeps its effect row controls, the matching
+ * header cell and the effect name. "button" is the markup of the sheet's own
+ * controls: using it gives our button the native size, color and hover.
+ */
+const LAYOUTS = [
+  {
+    // Default D&D5e sheet
+    controls: ".effect-controls",
+    section: ".items-section",
+    headerControls: ".items-header .effect-controls",
+    name: ".effect-name",
+    button: { tag: "a", classes: ["effect-control", "item-control", "always-interactive"] },
+    remainingClasses: ["duration"]
+  },
+  {
+    // Tidy 5e, current sheets
+    controls: ".tidy-table-actions",
+    section: ".tidy-table",
+    headerControls: ".tidy-table-header-row .header-cell-actions",
+    name: ".tidy-table-cell.primary",
+    button: { tag: "a", classes: ["tidy-table-button"] },
+    remainingClasses: []
+  },
+  {
+    // Tidy 5e, classic sheets
+    controls: ".tidy5e-classic-controls",
+    section: ".item-table",
+    headerControls: ".item-table-header-row .item-table-column:last-child",
+    name: "[data-tidy-effect-name-container]",
+    button: { tag: "button", classes: ["item-list-button"] },
+    remainingClasses: []
+  }
+];
+
+/** Used when a sheet shows an effect row without any known controls. */
+const FALLBACK_LAYOUT = {
+  button: { tag: "button", classes: ["effect-pause-fallback"] }
+};
+
+const DURATION_UNITS = [
+  { unit: "day", seconds: 86400 },
+  { unit: "hour", seconds: 3600 },
+  { unit: "minute", seconds: 60 },
+  { unit: "second", seconds: 1 }
+];
 
 function normalizeRoot(element) {
   if (!element) return null;
@@ -25,171 +72,244 @@ function resolveActor(app) {
 }
 
 function resolveEffect(actor, row) {
-  if (!actor || !row) return null;
-
   const effectId = row.dataset.effectId
-    ?? row.querySelector?.("[data-effect-id]")?.dataset?.effectId;
+    ?? row.querySelector("[data-effect-id]")?.dataset.effectId;
 
-  if (!effectId) return null;
-
-  // v0.1.0 intentionally acts only on effects embedded directly on the Actor.
-  // Default D&D5e can also render transferred/item effects; those are skipped.
-  return actor.effects?.get(effectId) ?? null;
+  // Only effects embedded directly on the Actor are supported. Sheets can also
+  // render effects transferred from items; those are skipped.
+  return effectId ? actor.effects.get(effectId) ?? null : null;
 }
 
 function findEffectRows(root) {
-  const rows = new Set();
-
-  // Default D&D5e 5.2/5.3 actor sheet.
-  root.querySelectorAll(".effects-list [data-effect-id]").forEach(el => {
-    const row = el.closest("li[data-effect-id]") ?? el;
-    rows.add(row);
-  });
-
-  // Tidy 5e modern/classic sheets expose a stable sheet-part identifier.
-  root.querySelectorAll('[data-tidy-sheet-part="effect-table-row"]').forEach(row => rows.add(row));
-
-  // Fallback for Tidy builds where the part marker is on a child or wrapper.
-  root.querySelectorAll("[data-effect-id]").forEach(el => {
-    const tidyRow = el.closest('[data-tidy-sheet-part="effect-table-row"]');
-    if (tidyRow) rows.add(tidyRow);
-  });
-
-  return [...rows];
-}
-
-function findControls(row) {
-  return row.querySelector(
-    ".effect-controls, .item-controls, .row-actions, .item-row-actions, " +
-    '[data-tidy-sheet-part="row-actions"], [data-tidy-sheet-part="item-table-row-actions"]'
+  return root.querySelectorAll(
+    '.effects-list li[data-effect-id], [data-tidy-sheet-part="effect-table-row"]'
   );
 }
 
-function makeButton(effect, { nativeDnd5e = false } = {}) {
-  const paused = isPaused(effect);
-  const remaining = getRemainingSeconds(effect);
+/** Format seconds as the two largest units, e.g. "5 hr 12 min". */
+function formatRemaining(totalSeconds) {
+  let rest = Math.floor(totalSeconds);
+  const parts = [];
 
-  const button = document.createElement(nativeDnd5e ? "a" : "button");
+  for (const { unit, seconds } of DURATION_UNITS) {
+    const value = Math.floor(rest / seconds);
+    rest %= seconds;
+    if (value > 0) {
+      parts.push(new Intl.NumberFormat(game.i18n.lang, {
+        style: "unit",
+        unit,
+        unitDisplay: "short"
+      }).format(value));
+    }
+  }
 
-  if (nativeDnd5e) {
-    button.href = "#";
-    button.classList.add("effect-control", "item-control", "always-interactive");
+  return parts.slice(0, 2).join(" ");
+}
+
+function makeButton(layout, { icon, title, onClick }) {
+  const { tag, classes } = layout.button;
+  const button = document.createElement(tag);
+  button.classList.add(...classes, SLOT_CLASS, BUTTON_CLASS);
+
+  if (tag === "a") {
+    // No href, like the native controls: sheets color a[href] as text links.
+    button.setAttribute("role", "button");
+    button.tabIndex = 0;
+    button.addEventListener("keydown", event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      button.click();
+    });
   } else {
     button.type = "button";
   }
 
-  button.classList.add(BUTTON_CLASS, SLOT_CLASS, "effect-pause-icon-button");
-  button.dataset.effectPauseId = effect.id;
-  button.dataset.tidyRenderScheme = "handlebars";
-
-  if (paused) button.classList.add("is-paused");
-
-  const title = paused
-    ? localize("EFFECTPAUSE.Resume", "Resume effect")
-    : effect.disabled
-      ? localize("EFFECTPAUSE.FreezeDisabled", "Freeze remaining duration")
-      : localize("EFFECTPAUSE.Pause", "Pause effect");
-
   button.title = title;
   button.setAttribute("aria-label", title);
-  button.innerHTML = paused
-    ? '<i class="fa-solid fa-play" aria-hidden="true"></i>'
-    : '<i class="fa-solid fa-pause" aria-hidden="true"></i>';
 
-  if (remaining != null) {
-    button.dataset.remaining = String(remaining);
-  }
+  const iconElement = document.createElement("i");
+  iconElement.classList.add("fa-solid", icon);
+  iconElement.setAttribute("aria-hidden", "true");
+  button.append(iconElement);
+
+  button.addEventListener("click", async event => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (button.classList.contains("is-busy")) return;
+    button.classList.add("is-busy");
+    button.setAttribute("aria-disabled", "true");
+
+    try {
+      await onClick();
+    } finally {
+      button.classList.remove("is-busy");
+      button.removeAttribute("aria-disabled");
+    }
+  });
 
   return button;
 }
 
-function makePlaceholder() {
-  // A non-interactive slot prevents the toggle/menu actions from shifting
-  // when a neighboring effect has no supported time-based duration.
+/** Invisible slot that keeps controls aligned in rows that cannot be paused. */
+function makePlaceholder(layout) {
   const placeholder = document.createElement("span");
-  placeholder.classList.add(SLOT_CLASS, "effect-pause-placeholder");
+  placeholder.classList.add(...layout.button.classes, SLOT_CLASS, "effect-pause-placeholder");
   placeholder.setAttribute("aria-hidden", "true");
   return placeholder;
 }
 
-function attachControl(app, actor, row, effect) {
-  const controls = findControls(row);
-  const isTidy = Boolean(
-    row.closest('[data-tidy-sheet-part], .tidy5e-sheet, .tidy5e, [data-tidy-render-scheme]')
-  );
+/** Put a slot first in its container, replacing the one from an earlier render. */
+function placeSlot(container, slot) {
+  container.querySelector(`:scope > .${SLOT_CLASS}`)?.remove();
+  if (slot) container.prepend(slot);
+}
 
-  const nativeDnd5e = Boolean(
-    controls?.classList.contains("effect-controls")
-    && row.closest(".dnd5e2")
-    && !isTidy
-  );
+/** Refresh in case the sheet did not re-render its rows after the update. */
+function refreshSheet(app, row) {
+  setTimeout(() => {
+    const root = normalizeRoot(app?.element) ?? row.closest(".window-content");
+    if (root) decorateActorSheet(app, root);
+  }, 50);
+}
 
-  const isEligible = canManageEffect(effect, actor);
-  const oldSlot = row.querySelector(`.${SLOT_CLASS}`);
-  const slot = isEligible
-    ? makeButton(effect, { nativeDnd5e })
-    : makePlaceholder();
+function makeRowButton(app, row, layout, effect) {
+  const paused = isPaused(effect);
 
-  // Replacing the slot refreshes pause/play state after both document updates
-  // and partial renders; unlike v0.2.0 it does not leave a stale icon behind.
-  if (oldSlot) {
-    oldSlot.replaceWith(slot);
-  } else if (controls) {
-    controls.prepend(slot);
-  } else {
-    // Tidy builds with no known actions wrapper: occupy the same dedicated
-    // last-row slot for EVERY effect, including permanent effects.
-    row.append(slot);
-    row.classList.add("effect-pause-row-fallback");
+  let titleKey = effect.disabled ? "EFFECTPAUSE.FreezeDisabled" : "EFFECTPAUSE.Pause";
+  if (paused) {
+    titleKey = getPauseData(effect).wasDisabled
+      ? "EFFECTPAUSE.ResumeDisabled"
+      : "EFFECTPAUSE.Resume";
   }
 
-  if (!isEligible) return;
-
-  slot.addEventListener("click", async event => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (slot.dataset.effectPauseBusy === "true") return;
-    slot.dataset.effectPauseBusy = "true";
-    slot.classList.add("is-busy");
-    slot.setAttribute("aria-disabled", "true");
-
-    try {
-      const wasPaused = isPaused(effect);
-      await toggleEffectPause(effect);
-
-      const message = wasPaused
-        ? localize("EFFECTPAUSE.ResumedNotice", "Effect resumed")
-        : localize("EFFECTPAUSE.PausedNotice", "Effect paused");
-      ui.notifications.info(`${message}: ${effect.name}`);
-
-      setTimeout(() => {
-        const currentRoot = normalizeRoot(app?.element) ?? row.closest(".window-content") ?? row.parentElement;
-        if (currentRoot) decorateActorSheet(app, currentRoot);
-      }, 50);
-    } catch (error) {
-      console.error("Effect Pause | Failed to toggle effect", effect, error);
-      ui.notifications.error(
-        `${localize("EFFECTPAUSE.Error", "Could not change effect")}: ${effect.name}`
-      );
-      delete slot.dataset.effectPauseBusy;
-      slot.classList.remove("is-busy");
-      slot.removeAttribute("aria-disabled");
+  return makeButton(layout, {
+    icon: paused ? "fa-play" : "fa-pause",
+    title: game.i18n.localize(titleKey),
+    onClick: async () => {
+      try {
+        await toggleEffectPause(effect);
+        const notice = game.i18n.localize(
+          paused ? "EFFECTPAUSE.ResumedNotice" : "EFFECTPAUSE.PausedNotice"
+        );
+        ui.notifications.info(`${notice}: ${effect.name}`);
+        refreshSheet(app, row);
+      } catch (error) {
+        console.error("Effect Pause | Failed to toggle effect", effect, error);
+        ui.notifications.error(`${game.i18n.localize("EFFECTPAUSE.Error")}: ${effect.name}`);
+      }
     }
   });
+}
+
+/** Header button: resume all in sections with paused effects, else pause all. */
+function makeHeaderButton(app, header, layout, actor, { resume, count }) {
+  return makeButton(layout, {
+    icon: resume ? "fa-play" : "fa-pause",
+    title: game.i18n.format(
+      resume ? "EFFECTPAUSE.ResumeAll" : "EFFECTPAUSE.PauseAll",
+      { count }
+    ),
+    onClick: async () => {
+      try {
+        const changed = resume
+          ? await resumeAllEffects(actor)
+          : await pauseAllEffects(actor);
+        ui.notifications.info(game.i18n.format(
+          resume ? "EFFECTPAUSE.ResumedAllNotice" : "EFFECTPAUSE.PausedAllNotice",
+          { count: changed }
+        ));
+        refreshSheet(app, header);
+      } catch (error) {
+        console.error("Effect Pause | Failed to change effects", actor, error);
+        ui.notifications.error(game.i18n.localize("EFFECTPAUSE.ErrorAll"));
+      }
+    }
+  });
+}
+
+function updateRemainingLabel(row, layout, effect) {
+  const nameCell = layout.name ? row.querySelector(layout.name) : null;
+  if (!nameCell) return;
+
+  nameCell.querySelector(`:scope > .${REMAINING_CLASS}`)?.remove();
+
+  // A paused v13 effect keeps its duration, so the sheet already shows it.
+  if (!effect || !isPaused(effect) || Number.isFinite(effect.duration?.remaining)) return;
+
+  const label = document.createElement("span");
+  label.classList.add(REMAINING_CLASS, ...layout.remainingClasses);
+  label.textContent = formatRemaining(getPauseData(effect).remaining);
+  label.title = game.i18n.localize("EFFECTPAUSE.Remaining");
+  nameCell.append(label);
+}
+
+function decorateRow(app, actor, row) {
+  const effect = resolveEffect(actor, row);
+  const layout = LAYOUTS.find(({ controls }) => row.querySelector(controls)) ?? FALLBACK_LAYOUT;
+
+  const container = layout.controls
+    ? row.querySelector(layout.controls)
+    : row.querySelector(".effect-table-row") ?? row;
+
+  const slot = canManageEffect(effect, actor)
+    ? makeRowButton(app, row, layout, effect)
+    : makePlaceholder(layout);
+
+  placeSlot(container, slot);
+  if (layout === FALLBACK_LAYOUT) container.append(slot);
+
+  updateRemainingLabel(row, layout, effect);
+
+  return { layout, effect };
+}
+
+function decorateHeader(app, actor, section, { layout, effects }) {
+  const header = section.querySelector(layout.headerControls);
+  if (!header) return;
+
+  const pausable = getPausableEffects(actor);
+  const paused = getPausedEffects(actor);
+  const resume = effects.some(effect => paused.includes(effect));
+  const targets = resume ? paused : pausable;
+
+  // A single effect is handled by its own row button.
+  const needed = targets.length > 1 && effects.some(effect => targets.includes(effect));
+
+  placeSlot(header, needed
+    ? makeHeaderButton(app, header, layout, actor, { resume, count: targets.length })
+    : null);
 }
 
 export function decorateActorSheet(app, element) {
   const root = normalizeRoot(element);
   const actor = resolveActor(app);
 
-  if (!root || !actor || actor.documentName !== "Actor") return;
+  if (!root || actor?.documentName !== "Actor") return;
 
+  const sections = new Map();
+
+  // Anything we cannot decorate is left as is and must not break the sheet.
   for (const row of findEffectRows(root)) {
-    // Unsupported/permanent effects still receive an invisible fixed-width
-    // slot so all native actions align across the list.
-    const effect = resolveEffect(actor, row);
-    attachControl(app, actor, row, effect);
+    try {
+      const { layout, effect } = decorateRow(app, actor, row);
+      const section = layout.section ? row.closest(layout.section) : null;
+      if (!section) continue;
+
+      if (!sections.has(section)) sections.set(section, { layout, effects: [] });
+      if (effect) sections.get(section).effects.push(effect);
+    } catch (error) {
+      console.warn("Effect Pause | Could not add the control to an effect row", row, error);
+    }
+  }
+
+  for (const [section, contents] of sections) {
+    try {
+      decorateHeader(app, actor, section, contents);
+    } catch (error) {
+      console.warn("Effect Pause | Could not add the control to a section header", section, error);
+    }
   }
 }
 

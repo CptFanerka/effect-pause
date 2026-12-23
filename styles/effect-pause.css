@@ -1,135 +1,120 @@
-/* Effect Pause v0.2.1 */
+/* Effect Pause */
 
-/* All effect rows reserve the same-sized control slot, even for effects
-   without an applicable pause action. */
+/*
+ * Buttons reuse the markup of each sheet's own controls, so size, color and
+ * hover come from the sheet. This file only reserves space for one more
+ * control and keeps it in the same place in every row and section header.
+ */
+
+/* ---------- Common ---------- */
+
 .effect-pause-slot {
-  box-sizing: border-box;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 24px;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  min-height: 24px;
-  margin: 0 6px 0 0;
-  padding: 0;
-  vertical-align: middle;
 }
 
 .effect-pause-placeholder {
-  pointer-events: none;
   visibility: hidden;
-}
-
-.effect-pause-icon-button {
-  appearance: none;
-  -webkit-appearance: none;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  min-height: 24px;
-  margin: 0 6px 0 0;
-  padding: 0;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  box-shadow: none;
-  color: inherit;
-  line-height: 1;
-  text-align: center;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.effect-pause-icon-button:hover,
-.effect-pause-icon-button:focus-visible {
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  box-shadow: none;
-  outline: none;
-}
-
-.effect-pause-icon-button.is-paused {
-  opacity: 1;
-}
-
-.effect-pause-icon-button.is-paused > i {
-  filter: drop-shadow(0 0 2px currentColor);
-}
-
-.effect-pause-icon-button.is-busy,
-.effect-pause-icon-button[aria-disabled="true"] {
-  opacity: 0.45;
-  cursor: wait;
   pointer-events: none;
 }
 
-/*
- * Default D&D5e 5.2/5.3 sheet
- *
- * Its native effect actions are <a class="effect-control item-control">.
- * On that sheet our control uses the same element/classes, so do not impose
- * the 24px Tidy/fallback button box: let D&D5e's own item-controls rules
- * determine spacing and vertical alignment.
- */
-.dnd5e2 .effects-list .effect-controls > .effect-pause-slot {
-  width: 22px;
-  min-width: 22px;
-  flex-basis: 22px;
-  height: 22px;
-  min-height: 22px;
-  margin: 0 6px 0 0;
-  padding: 0 3px;
-  border-radius: 0;
-  background: transparent;
-  line-height: inherit;
-  font-size: inherit;
+.effect-pause-button {
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.effect-pause-button.is-busy {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.effect-pause-remaining {
+  flex: none;
   align-self: center;
+  white-space: nowrap;
 }
 
-/*
- * Keep a deliberate gap between our pause/play control and D&D5e's native
- * toggle/menu actions. The wider hit area plus 6px separation reduces
- * accidental clicks without changing the rest of the effect row.
- */
+/* ---------- Default D&D5e sheet ---------- */
 
-.dnd5e2 .effects-list .effect-controls > .effect-pause-icon-button.effect-control.item-control:hover,
-.dnd5e2 .effects-list .effect-controls > .effect-pause-icon-button.effect-control.item-control:focus-visible {
-  background: transparent;
+.dnd5e2 .effects-list {
+  --effect-pause-width: 18px;
 }
 
-/* Fallback used only if a sheet exposes an effect row but no known action container. */
-.effect-pause-row-fallback {
+/* The native column is 70px wide; add the slot and the 4px control gap. */
+.dnd5e2 .effects-list:has(.effect-pause-slot) .items-section .effect-controls {
+  inline-size: calc(70px + var(--effect-pause-width) + 4px);
+}
+
+.dnd5e2 .effects-list .items-section .effect-controls:has(> .effect-pause-slot) {
+  justify-content: flex-start;
+}
+
+.dnd5e2 .effects-list .effect-pause-slot {
+  flex: none;
+  inline-size: var(--effect-pause-width);
+  font-size: var(--font-size-11);
+}
+
+.dnd5e2 .effects-list .items-header .effect-pause-slot {
+  color: inherit;
+  margin-inline-end: auto;
+}
+
+/* ---------- Tidy 5e, current sheets ---------- */
+
+/* Tidy sizes this column as 1.5rem per control; add one more. */
+.tidy-table:has(.effect-pause-slot) :is(.tidy-table-actions, .header-cell-actions) {
+  flex-basis: calc(var(--tidy-table-column-width) + 1.5rem) !important;
+  max-width: calc(var(--tidy-table-column-width) + 1.5rem) !important;
+}
+
+.tidy-table .effect-pause-slot {
+  flex: none;
+  margin-inline-end: auto;
+}
+
+/* Rows have this padding before their controls, the header does not. */
+.tidy-table .header-cell-actions > .effect-pause-slot {
+  margin-inline-start: var(--t5e-size-halfx);
+}
+
+/* ---------- Tidy 5e, classic sheets ---------- */
+
+/* One control is 1.25rem wide; grow over the empty edge of the previous cell. */
+.tidy5e-classic-controls:has(> .effect-pause-slot) {
+  margin-inline-start: -1.25rem;
+}
+
+.item-table-column:has(> .effect-pause-slot) {
   position: relative;
 }
 
-.effect-pause-row-fallback > /* All effect rows reserve the same-sized control slot, even for effects
-   without an applicable pause action. */
-.effect-pause-slot {
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 24px;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  min-height: 24px;
-  margin: 0 6px 0 0;
-  padding: 0;
-  vertical-align: middle;
+.item-table-column > .effect-pause-slot {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -1.25rem;
+  inline-size: 1.25rem;
 }
 
-.effect-pause-placeholder {
-  pointer-events: none;
-  visibility: hidden;
+/* ---------- Tidy 5e, both ---------- */
+
+:is(.tidy-table, .item-table) .effect-pause-remaining {
+  margin-inline: 0.25rem;
+  font-size: 0.75rem;
+  opacity: 0.75;
 }
 
-.effect-pause-icon-button {
+/* ---------- Effect rows without known controls ---------- */
+
+.effect-pause-fallback {
+  flex: none;
+  inline-size: 24px;
+  block-size: 24px;
   margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
 }

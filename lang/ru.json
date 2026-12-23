@@ -1,8 +1,15 @@
 {
   "EFFECTPAUSE.Pause": "Поставить эффект на паузу",
   "EFFECTPAUSE.Resume": "Продолжить эффект",
+  "EFFECTPAUSE.ResumeDisabled": "Продолжить отсчёт (эффект останется отключённым)",
   "EFFECTPAUSE.FreezeDisabled": "Заморозить оставшееся время отключённого эффекта",
   "EFFECTPAUSE.PausedNotice": "Эффект поставлен на паузу",
   "EFFECTPAUSE.ResumedNotice": "Эффект продолжен",
-  "EFFECTPAUSE.Error": "Не удалось изменить эффект"
+  "EFFECTPAUSE.Error": "Не удалось изменить эффект",
+  "EFFECTPAUSE.PauseAll": "Поставить на паузу все активные эффекты ({count})",
+  "EFFECTPAUSE.ResumeAll": "Продолжить все эффекты на паузе ({count})",
+  "EFFECTPAUSE.PausedAllNotice": "Эффектов поставлено на паузу: {count}",
+  "EFFECTPAUSE.ResumedAllNotice": "Эффектов продолжено: {count}",
+  "EFFECTPAUSE.ErrorAll": "Не удалось изменить эффекты",
+  "EFFECTPAUSE.Remaining": "Осталось времени (на паузе)"
 }
