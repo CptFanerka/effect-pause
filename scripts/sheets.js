@@ -12,6 +12,7 @@ import {
 const SLOT_CLASS = "effect-pause-slot";
 const BUTTON_CLASS = "effect-pause-button";
 const REMAINING_CLASS = "effect-pause-remaining";
+const HEADER_BUTTON_CLASS = "effect-pause-all";
 
 /**
  * Where each supported sheet keeps its effect row controls, the matching
@@ -163,7 +164,7 @@ function makePlaceholder(layout) {
 /** Put a slot first in its container, replacing the one from an earlier render. */
 function placeSlot(container, slot) {
   container.querySelector(`:scope > .${SLOT_CLASS}`)?.remove();
-  if (slot) container.prepend(slot);
+  container.prepend(slot);
 }
 
 /** Refresh in case the sheet did not re-render its rows after the update. */
@@ -277,9 +278,11 @@ function decorateHeader(app, actor, section, { layout, effects }) {
   // A single effect is handled by its own row button.
   const needed = targets.length > 1 && effects.some(effect => targets.includes(effect));
 
-  placeSlot(header, needed
-    ? makeHeaderButton(app, header, layout, actor, { resume, count: targets.length })
-    : null);
+  if (!needed) return;
+
+  const button = makeHeaderButton(app, header, layout, actor, { resume, count: targets.length });
+  button.classList.add(HEADER_BUTTON_CLASS);
+  header.prepend(button);
 }
 
 export function decorateActorSheet(app, element) {
@@ -287,6 +290,10 @@ export function decorateActorSheet(app, element) {
   const actor = resolveActor(app);
 
   if (!root || actor?.documentName !== "Actor") return;
+
+  // Tidy keeps header elements between renders. Clear all of them first, as a
+  // section that has just lost its last effect is not visited below.
+  root.querySelectorAll(`.${HEADER_BUTTON_CLASS}`).forEach(button => button.remove());
 
   const sections = new Map();
 
