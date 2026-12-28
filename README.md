@@ -45,4 +45,4 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-See [LICENSE](LICENSE).
+[MIT](LICENSE) © 2026 SnowKorshun, Nerka
